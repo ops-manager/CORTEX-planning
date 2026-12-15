@@ -747,6 +747,34 @@ let isPlanningSaveInFlight = false;
 let planningDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
+ * Returns true if a local planning write is currently queued, debouncing, or in-flight.
+ * Prevents stale remote snapshots from overwriting optimistic local edits or undo operations.
+ */
+export function hasPendingPlanningSave(): boolean {
+  return (
+    pendingPlanningAssignments !== null ||
+    isPlanningSaveInFlight ||
+    planningDebounceTimer !== null
+  );
+}
+
+/**
+ * Remove empty-string entries before writing planning assignments so deletions/undos
+ * are persisted cleanly without bloating the document.
+ */
+function sanitizePlanningAssignments(
+  assignments: Record<string, string>
+): Record<string, string> {
+  const cleaned: Record<string, string> = {};
+  Object.entries(assignments).forEach(([key, value]) => {
+    if (typeof value === 'string' && value.trim() !== '') {
+      cleaned[key] = value;
+    }
+  });
+  return cleaned;
+}
+
+/**
  * Flush any pending debounced planning writes to Firestore immediately
  */
 export async function flushPlanningSaveToFirestore(): Promise<void> {
@@ -763,20 +791,17 @@ export async function flushPlanningSaveToFirestore(): Promise<void> {
     return;
   }
 
-  const assignmentsToSave = { ...pendingPlanningAssignments };
+  const assignmentsToSave = sanitizePlanningAssignments(pendingPlanningAssignments);
   pendingPlanningAssignments = null;
   isPlanningSaveInFlight = true;
 
   try {
     const ref = doc(db, 'planning', 'current');
-    await setDoc(
-      ref,
-      {
-        assignments: assignmentsToSave,
-        updatedAt: new Date().toISOString()
-      },
-      { merge: true }
-    );
+    // Replace document cleanly (without merge: true) so removed/undone keys are deleted in Firestore
+    await setDoc(ref, {
+      assignments: assignmentsToSave,
+      updatedAt: new Date().toISOString()
+    });
   } catch (err: any) {
     if (isPermissionDeniedError(err)) {
       handleFirestoreError(err, OperationType.UPDATE, PLANNING_DOC);
@@ -822,18 +847,14 @@ export function queuePlanningSaveToFirestore(
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', () => {
     if (pendingPlanningAssignments && !isPlanningSaveInFlight && auth.currentUser) {
-      const assignments = pendingPlanningAssignments;
+      const assignments = sanitizePlanningAssignments(pendingPlanningAssignments);
       pendingPlanningAssignments = null;
       try {
         const ref = doc(db, 'planning', 'current');
-        setDoc(
-          ref,
-          {
-            assignments,
-            updatedAt: new Date().toISOString()
-          },
-          { merge: true }
-        ).catch(() => {});
+        setDoc(ref, {
+          assignments,
+          updatedAt: new Date().toISOString()
+        }).catch(() => {});
       } catch {}
     }
   });

@@ -1,6 +1,6 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import { DatePickerPopover } from './DatePickerPopover';
-import { ShiftSeason, UserRole } from '../types';
+import { HistoryAction, ShiftSeason, UserRole } from '../types';
 import { 
   Undo2, 
   Redo2, 
@@ -10,6 +10,7 @@ import {
   CalendarDays, 
   ChevronLeft, 
   ChevronRight, 
+  ChevronDown,
   Layers, 
   Activity, 
   Database,
@@ -30,6 +31,12 @@ interface HeaderProps {
   onNextRange: () => void;
   canUndo: boolean;
   canRedo: boolean;
+  undoCount?: number;
+  redoCount?: number;
+  lastUndoDescription?: string;
+  lastRedoDescription?: string;
+  historyStack?: HistoryAction[];
+  isUndoRedoBusy?: boolean;
   onUndo: () => void;
   onRedo: () => void;
   onAutoGeneratePattern: () => void;
@@ -76,6 +83,12 @@ export const Header: React.FC<HeaderProps> = ({
   onNextRange,
   canUndo,
   canRedo,
+  undoCount = 0,
+  redoCount = 0,
+  lastUndoDescription,
+  lastRedoDescription,
+  historyStack = [],
+  isUndoRedoBusy = false,
   onUndo,
   onRedo,
   onAutoGeneratePattern,
@@ -97,9 +110,22 @@ export const Header: React.FC<HeaderProps> = ({
   onLogout
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const historyMenuRef = useRef<HTMLDivElement>(null);
+  const [isHistoryMenuOpen, setIsHistoryMenuOpen] = useState(false);
 
   // Admin / Manager permission check (hide management tools for viewers)
   const isAdminOrManager = currentUser?.role === 'admin' || currentUser?.role === 'manager';
+
+  useEffect(() => {
+    if (!isHistoryMenuOpen) return;
+    function handleClickOutside(e: MouseEvent) {
+      if (historyMenuRef.current && !historyMenuRef.current.contains(e.target as Node)) {
+        setIsHistoryMenuOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [isHistoryMenuOpen]);
 
   const handleImportClick = () => {
     if (fileInputRef.current) {
@@ -206,27 +232,137 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Right: Actions & Tools */}
       <div className="flex items-center gap-2">
-        {/* Undo / Redo */}
-        <div className="flex items-center bg-slate-950/60 border border-slate-800 rounded-lg p-0.5">
-          <button
-            id="undo-action-btn"
-            onClick={onUndo}
-            disabled={!canUndo}
-            title="Annuler (Ctrl+Z)"
-            className="p-1.5 hover:bg-slate-800 text-slate-300 hover:text-white disabled:opacity-40 disabled:hover:bg-transparent rounded-md transition-colors"
-          >
-            <Undo2 className="w-4 h-4" />
-          </button>
-          <button
-            id="redo-action-btn"
-            onClick={onRedo}
-            disabled={!canRedo}
-            title="Rétablir (Ctrl+Y)"
-            className="p-1.5 hover:bg-slate-800 text-slate-300 hover:text-white disabled:opacity-40 disabled:hover:bg-transparent rounded-md transition-colors"
-          >
-            <Redo2 className="w-4 h-4" />
-          </button>
-        </div>
+        {/* Undo / Redo (Managers & Admins only) */}
+        {isAdminOrManager && (
+          <div ref={historyMenuRef} className="relative flex items-center bg-slate-950/60 border border-slate-800 rounded-lg p-0.5">
+            <button
+              id="undo-action-btn"
+              onClick={onUndo}
+              disabled={!canUndo}
+              title={
+                lastUndoDescription
+                  ? `Annuler : ${lastUndoDescription} (Ctrl+Z)`
+                  : 'Aucune action à annuler (Ctrl+Z)'
+              }
+              className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-medium transition-colors ${
+                canUndo
+                  ? 'text-amber-200 hover:text-white hover:bg-slate-800 active:scale-95'
+                  : 'text-slate-500 opacity-45 cursor-not-allowed'
+              }`}
+            >
+              <Undo2 className={`w-3.5 h-3.5 ${isUndoRedoBusy ? 'animate-spin' : ''}`} />
+              <span className="hidden lg:inline">Annuler</span>
+              {undoCount > 0 && (
+                <span className="text-[10px] px-1 py-0.2 bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded font-mono-code">
+                  {undoCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              id="redo-action-btn"
+              onClick={onRedo}
+              disabled={!canRedo}
+              title={
+                lastRedoDescription
+                  ? `Rétablir : ${lastRedoDescription} (Ctrl+Y)`
+                  : 'Aucune action à rétablir (Ctrl+Y)'
+              }
+              className="p-1.5 hover:bg-slate-800 text-slate-300 hover:text-white disabled:opacity-40 disabled:hover:bg-transparent rounded-md transition-colors"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+
+            {historyStack.length > 0 && (
+              <button
+                id="undo-history-dropdown-btn"
+                type="button"
+                onClick={() => setIsHistoryMenuOpen(prev => !prev)}
+                title="Voir les dernières actions annulables"
+                className="p-1 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded-md transition-colors border-l border-slate-800/80 ml-0.5"
+              >
+                <ChevronDown className={`w-3 h-3 transition-transform ${isHistoryMenuOpen ? 'rotate-180' : ''}`} />
+              </button>
+            )}
+
+            {isHistoryMenuOpen && historyStack.length > 0 && (
+              <div
+                id="undo-history-popover"
+                className="absolute right-0 top-full mt-2 w-80 bg-slate-900/98 backdrop-blur-md border border-slate-700/90 rounded-xl shadow-2xl p-2 z-50 text-xs"
+              >
+                <div className="flex items-center justify-between px-2 py-1.5 border-b border-slate-800 mb-1.5">
+                  <span className="font-bold text-slate-200 flex items-center gap-1.5">
+                    <Undo2 className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Historique ({historyStack.length})</span>
+                  </span>
+                  <kbd className="text-[10px] font-mono-code text-slate-400 bg-slate-950 px-1.5 py-0.5 rounded border border-slate-800">
+                    Ctrl+Z
+                  </kbd>
+                </div>
+
+                <div className="max-h-56 overflow-y-auto space-y-1">
+                  {[...historyStack].reverse().slice(0, 10).map((item, idx) => {
+                    const isLatest = idx === 0;
+                    const timeLabel = new Date(item.timestamp).toLocaleTimeString('fr-FR', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: '2-digit'
+                    });
+                    return (
+                      <div
+                        key={`${item.timestamp}_${idx}`}
+                        className={`px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 ${
+                          isLatest
+                            ? 'bg-amber-950/40 border border-amber-500/40 text-amber-100'
+                            : 'bg-slate-950/50 border border-slate-800/70 text-slate-400'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className={`truncate font-medium ${isLatest ? 'text-white' : 'text-slate-300'}`}>
+                            {item.description}
+                          </div>
+                          <div className="text-[10px] text-slate-500 font-mono-code">
+                            {isLatest ? 'Dernière action · ' : ''}{timeLabel}
+                          </div>
+                        </div>
+                        {isLatest && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onUndo();
+                              setIsHistoryMenuOpen(false);
+                            }}
+                            disabled={!canUndo}
+                            className="px-2 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white font-semibold text-[10px] transition-colors flex-shrink-0 disabled:opacity-50"
+                          >
+                            Annuler
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {redoCount > 0 && (
+                  <div className="mt-2 pt-1.5 border-t border-slate-800 flex items-center justify-between px-1 text-[11px] text-slate-400">
+                    <span>{redoCount} action(s) à rétablir</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRedo();
+                        setIsHistoryMenuOpen(false);
+                      }}
+                      disabled={!canRedo}
+                      className="text-blue-400 hover:text-blue-300 font-semibold disabled:opacity-40"
+                    >
+                      Rétablir (Ctrl+Y)
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Auto Fill Cyclic Rotation */}
         {isAdminOrManager && (

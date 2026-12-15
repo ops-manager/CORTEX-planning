@@ -82,11 +82,63 @@ export interface DragFillState {
   direction: 'down' | 'up' | 'right' | 'left' | null;
 }
 
-export interface HistoryAction {
-  description: string;
-  previousPlanning: Record<string, string>;
-  newPlanning: Record<string, string>;
-}
+export type HistoryAction =
+  | {
+      type: 'planning';
+      description: string;
+      timestamp: number;
+      previousPlanning: Record<string, string>;
+      newPlanning: Record<string, string>;
+    }
+  | {
+      type: 'agents_reorder';
+      description: string;
+      timestamp: number;
+      previousAgents: Agent[];
+      newAgents: Agent[];
+    }
+  | {
+      type: 'agent_create';
+      description: string;
+      timestamp: number;
+      agent: Agent;
+    }
+  | {
+      type: 'agent_update';
+      description: string;
+      timestamp: number;
+      agentId: string;
+      previousAgent: Agent;
+      newAgent: Agent;
+    }
+  | {
+      type: 'agent_delete';
+      description: string;
+      timestamp: number;
+      agent: Agent;
+      previousPlanning: Record<string, string>;
+      newPlanning: Record<string, string>;
+    }
+  | {
+      type: 'shift_create';
+      description: string;
+      timestamp: number;
+      shift: Shift;
+    }
+  | {
+      type: 'shift_update';
+      description: string;
+      timestamp: number;
+      shiftId: string;
+      previousShift: Shift;
+      newShift: Shift;
+    }
+  | {
+      type: 'shift_delete';
+      description: string;
+      timestamp: number;
+      shift: Shift;
+    };
 
 export interface ShiftStats {
   totalHours: number;

@@ -738,6 +738,8 @@ export const ShiftLegendSidebar: React.FC<ShiftLegendSidebarProps> = ({
             </button>
           </div>
           <div className="grid grid-cols-2 gap-1 text-[10px] text-slate-400">
+            <div><kbd className="px-1 py-0.5 bg-slate-800 rounded text-slate-300 font-mono-code">Ctrl+Z</kbd> Annuler</div>
+            <div><kbd className="px-1 py-0.5 bg-slate-800 rounded text-slate-300 font-mono-code">Ctrl+Y</kbd> Rétablir</div>
             <div><kbd className="px-1 py-0.5 bg-slate-800 rounded text-slate-300 font-mono-code">Ctrl+C</kbd> Copier</div>
             <div><kbd className="px-1 py-0.5 bg-slate-800 rounded text-slate-300 font-mono-code">Ctrl+V</kbd> Coller</div>
             <div><kbd className="px-1 py-0.5 bg-slate-800 rounded text-slate-300 font-mono-code">Del</kbd> Effacer</div>

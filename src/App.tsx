@@ -25,7 +25,7 @@ import { ShiftSwapHistoryModal } from './components/ShiftSwapHistoryModal';
 import { CycleGenerationModal } from './components/CycleGenerationModal';
 import { PendingApprovalView } from './components/PendingApprovalView';
 import { LoginPage } from './components/LoginPage';
-import { CheckCircle2, AlertTriangle, X } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, X, Undo2, Redo2 } from 'lucide-react';
 import { 
   auth,
   logoutUser,
@@ -34,6 +34,7 @@ import {
   savePlanningToFirestore, 
   queuePlanningSaveToFirestore,
   flushPlanningSaveToFirestore,
+  hasPendingPlanningSave,
   saveAgentsToFirestore,
   createAgentInFirestore,
   updateAgentInFirestore,
@@ -220,9 +221,69 @@ export default function App() {
   const [swapModalSelectedDates, setSwapModalSelectedDates] = useState<string[]>([]);
   const [isCycleModalOpen, setIsCycleModalOpen] = useState<boolean>(false);
 
-  // 4. Undo / Redo History Stack
+  // 4. Undo / Redo History Stack & Action Toast
   const [historyStack, setHistoryStack] = useState<HistoryAction[]>([]);
   const [redoStack, setRedoStack] = useState<HistoryAction[]>([]);
+  const [isUndoRedoBusy, setIsUndoRedoBusy] = useState<boolean>(false);
+  const [actionToast, setActionToast] = useState<{
+    id: number;
+    kind: 'undo' | 'redo' | 'action' | 'error';
+    title: string;
+    description: string;
+    canQuickUndo?: boolean;
+    canQuickRedo?: boolean;
+  } | null>(null);
+
+  const planningRef = React.useRef<Record<string, string>>(planning);
+  const agentsRef = React.useRef<Agent[]>(agents);
+  const shiftsRef = React.useRef<Shift[]>(shifts);
+  const historyStackRef = React.useRef<HistoryAction[]>(historyStack);
+  const redoStackRef = React.useRef<HistoryAction[]>(redoStack);
+  const isUndoRedoBusyRef = React.useRef<boolean>(false);
+  const actionToastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => { planningRef.current = planning; }, [planning]);
+  useEffect(() => { agentsRef.current = agents; }, [agents]);
+  useEffect(() => { shiftsRef.current = shifts; }, [shifts]);
+  useEffect(() => { historyStackRef.current = historyStack; }, [historyStack]);
+  useEffect(() => { redoStackRef.current = redoStack; }, [redoStack]);
+
+  const isAdminOrManager = useMemo(() => {
+    return currentUserProfile?.role === 'admin' || currentUserProfile?.role === 'manager';
+  }, [currentUserProfile?.role]);
+
+  const showActionToast = useCallback((toast: {
+    kind: 'undo' | 'redo' | 'action' | 'error';
+    title: string;
+    description: string;
+    canQuickUndo?: boolean;
+    canQuickRedo?: boolean;
+  }) => {
+    if (actionToastTimerRef.current) {
+      clearTimeout(actionToastTimerRef.current);
+    }
+    setActionToast({ id: Date.now(), ...toast });
+    actionToastTimerRef.current = setTimeout(() => {
+      setActionToast(null);
+      actionToastTimerRef.current = null;
+    }, 5000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (actionToastTimerRef.current) {
+        clearTimeout(actionToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const pushHistory = useCallback((action: HistoryAction) => {
+    const nextHistory = [...historyStackRef.current.slice(-49), action];
+    historyStackRef.current = nextHistory;
+    redoStackRef.current = [];
+    setHistoryStack(nextHistory);
+    setRedoStack([]);
+  }, []);
 
   // Generate Date Horizon
   const dates: DateItem[] = useMemo(() => {
@@ -251,21 +312,23 @@ export default function App() {
     });
 
     const unsubShifts = subscribeToShifts((liveShifts) => {
-      setShifts(deduplicateShifts(liveShifts));
+      const deduped = deduplicateShifts(liveShifts);
+      shiftsRef.current = deduped;
+      setShifts(deduped);
     });
 
     const unsubAgents = subscribeToAgents((liveAgents) => {
       if (liveAgents && liveAgents.length > 0) {
+        agentsRef.current = liveAgents;
         setAgents(liveAgents);
       }
     });
 
     const unsubPlanning = subscribeToPlanning((liveAssignments) => {
-      if (liveAssignments && Object.keys(liveAssignments).length > 0) {
-        setPlanning((prev) => ({
-          ...liveAssignments,
-          ...prev
-        }));
+      if (hasPendingPlanningSave()) return;
+      if (liveAssignments && typeof liveAssignments === 'object') {
+        planningRef.current = liveAssignments;
+        setPlanning(liveAssignments);
       }
     });
 
@@ -278,10 +341,15 @@ export default function App() {
 
         if (firestoreData) {
           if (firestoreData.agents && firestoreData.agents.length > 0) {
+            agentsRef.current = firestoreData.agents;
             setAgents(firestoreData.agents);
           }
-          setShifts(deduplicateShifts(firestoreData.shifts || []));
-          setPlanning(firestoreData.planning || {});
+          const dedupedShifts = deduplicateShifts(firestoreData.shifts || []);
+          shiftsRef.current = dedupedShifts;
+          setShifts(dedupedShifts);
+          const loadedPlanning = firestoreData.planning || {};
+          planningRef.current = loadedPlanning;
+          setPlanning(loadedPlanning);
           setIsFirestoreConnected(true);
         }
 
@@ -356,7 +424,7 @@ export default function App() {
     updates: Record<string, string>,
     actionDescription: string = 'Modification planning'
   ) => {
-    if (currentUserProfile && currentUserProfile.role === 'viewer') {
+    if (currentUserProfile && !isAdminOrManager) {
       setImportNotification({
         type: 'error',
         title: 'Accès restreint (Lecture seule)',
@@ -365,57 +433,357 @@ export default function App() {
       return;
     }
 
-    setPlanning(prev => {
-      const nextPlanning = { ...prev, ...updates };
+    const prev = planningRef.current;
+    const nextPlanning: Record<string, string> = { ...prev };
+    let hasChanges = false;
 
-      const action: HistoryAction = {
-        description: actionDescription,
-        previousPlanning: { ...prev },
-        newPlanning: nextPlanning
-      };
-
-      setHistoryStack(h => [...h.slice(-30), action]);
-      setRedoStack([]);
-      persistPlanning(nextPlanning);
-
-      return nextPlanning;
+    Object.entries(updates).forEach(([key, rawVal]) => {
+      const normalized = typeof rawVal === 'string' ? rawVal.trim() : '';
+      const existingVal = prev[key] || '';
+      if (normalized !== existingVal) {
+        hasChanges = true;
+      }
+      if (normalized === '') {
+        delete nextPlanning[key];
+      } else {
+        nextPlanning[key] = normalized;
+      }
     });
-  }, [persistPlanning, currentUserProfile]);
 
-  // Undo
-  const handleUndo = useCallback(() => {
-    if (historyStack.length === 0) return;
-    const lastAction = historyStack[historyStack.length - 1];
+    if (!hasChanges) {
+      return;
+    }
 
-    setPlanning(lastAction.previousPlanning);
-    persistPlanning(lastAction.previousPlanning);
+    const action: HistoryAction = {
+      type: 'planning',
+      description: actionDescription,
+      timestamp: Date.now(),
+      previousPlanning: { ...prev },
+      newPlanning: nextPlanning
+    };
 
-    setHistoryStack(h => h.slice(0, -1));
-    setRedoStack(r => [...r, lastAction]);
-  }, [historyStack, persistPlanning]);
+    planningRef.current = nextPlanning;
+    setPlanning(nextPlanning);
+    pushHistory(action);
+    persistPlanning(nextPlanning);
+  }, [persistPlanning, currentUserProfile, isAdminOrManager, pushHistory]);
 
-  // Redo
-  const handleRedo = useCallback(() => {
-    if (redoStack.length === 0) return;
-    const nextAction = redoStack[redoStack.length - 1];
+  // Execute an Undo or Redo action against local state, Firestore, and Express API
+  const applyHistoryAction = useCallback(async (
+    action: HistoryAction,
+    direction: 'undo' | 'redo'
+  ) => {
+    const uid = auth.currentUser?.uid || '';
 
-    setPlanning(nextAction.newPlanning);
-    persistPlanning(nextAction.newPlanning);
+    switch (action.type) {
+      case 'planning': {
+        const targetPlanning = direction === 'undo' ? action.previousPlanning : action.newPlanning;
+        planningRef.current = { ...targetPlanning };
+        setPlanning({ ...targetPlanning });
+        persistPlanning(targetPlanning, true);
+        break;
+      }
 
-    setRedoStack(r => r.slice(0, -1));
-    setHistoryStack(h => [...h, nextAction]);
-  }, [redoStack, persistPlanning]);
+      case 'agents_reorder': {
+        const targetAgents = direction === 'undo' ? action.previousAgents : action.newAgents;
+        agentsRef.current = targetAgents;
+        setAgents(targetAgents);
+        await saveAgentsToFirestore(targetAgents);
+        authedFetch('/api/agents/reorder', {
+          method: 'POST',
+          body: JSON.stringify({ agents: targetAgents })
+        }).catch(() => {});
+        break;
+      }
 
-  // Reorder agents & teams with Firestore sync
+      case 'agent_create': {
+        if (direction === 'undo') {
+          await deleteAgentFromFirestore(action.agent.id);
+          authedFetch(`/api/agents/${encodeURIComponent(action.agent.id)}`, {
+            method: 'DELETE'
+          }).catch(() => {});
+          const next = agentsRef.current.filter(a => a.id !== action.agent.id);
+          agentsRef.current = next;
+          setAgents(next);
+        } else {
+          const restored: Agent = { ...action.agent, ownerId: uid || action.agent.ownerId || '' };
+          await createAgentInFirestore(restored);
+          authedFetch('/api/agents', {
+            method: 'POST',
+            body: JSON.stringify(restored)
+          }).catch(() => {});
+          const next = [...agentsRef.current.filter(a => a.id !== restored.id), restored].sort(
+            (a, b) => (a.order ?? 0) - (b.order ?? 0)
+          );
+          agentsRef.current = next;
+          setAgents(next);
+        }
+        break;
+      }
+
+      case 'agent_update': {
+        const targetAgent = direction === 'undo' ? action.previousAgent : action.newAgent;
+        const { id: _ignoredId, ...patch } = targetAgent;
+        await updateAgentInFirestore(action.agentId, patch);
+        authedFetch(`/api/agents/${encodeURIComponent(action.agentId)}`, {
+          method: 'PUT',
+          body: JSON.stringify(patch)
+        }).catch(() => {});
+        const next = agentsRef.current.map(a => (a.id === action.agentId ? targetAgent : a));
+        agentsRef.current = next;
+        setAgents(next);
+        break;
+      }
+
+      case 'agent_delete': {
+        if (direction === 'undo') {
+          const restored: Agent = { ...action.agent, ownerId: uid || action.agent.ownerId || '' };
+          await createAgentInFirestore(restored);
+          authedFetch('/api/agents', {
+            method: 'POST',
+            body: JSON.stringify(restored)
+          }).catch(() => {});
+          const nextAgents = [...agentsRef.current.filter(a => a.id !== restored.id), restored].sort(
+            (a, b) => (a.order ?? 0) - (b.order ?? 0)
+          );
+          agentsRef.current = nextAgents;
+          setAgents(nextAgents);
+
+          planningRef.current = { ...action.previousPlanning };
+          setPlanning({ ...action.previousPlanning });
+          persistPlanning(action.previousPlanning, true);
+        } else {
+          await deleteAgentFromFirestore(action.agent.id);
+          authedFetch(`/api/agents/${encodeURIComponent(action.agent.id)}`, {
+            method: 'DELETE'
+          }).catch(() => {});
+          const nextAgents = agentsRef.current.filter(a => a.id !== action.agent.id);
+          agentsRef.current = nextAgents;
+          setAgents(nextAgents);
+
+          planningRef.current = { ...action.newPlanning };
+          setPlanning({ ...action.newPlanning });
+          persistPlanning(action.newPlanning, true);
+        }
+        break;
+      }
+
+      case 'shift_create': {
+        if (direction === 'undo') {
+          await deleteShiftFromFirestore(action.shift.id);
+          authedFetch(`/api/shifts/${encodeURIComponent(action.shift.id)}`, {
+            method: 'DELETE'
+          }).catch(() => {});
+          const next = shiftsRef.current.filter(s => s.id !== action.shift.id);
+          shiftsRef.current = next;
+          setShifts(next);
+          if (activeStampShift === action.shift.code) {
+            setActiveStampShift(null);
+          }
+        } else {
+          const restored: Shift = { ...action.shift, ownerId: uid || action.shift.ownerId || '' };
+          await createShiftInFirestore(restored);
+          authedFetch('/api/shifts', {
+            method: 'POST',
+            body: JSON.stringify(restored)
+          }).catch(() => {});
+          const next = deduplicateShifts([...shiftsRef.current.filter(s => s.id !== restored.id), restored]).sort(
+            (a, b) => (a.order ?? 0) - (b.order ?? 0)
+          );
+          shiftsRef.current = next;
+          setShifts(next);
+        }
+        break;
+      }
+
+      case 'shift_update': {
+        const targetShift = direction === 'undo' ? action.previousShift : action.newShift;
+        const { id: _ignoredId, ...patch } = targetShift;
+        await updateShiftInFirestore(action.shiftId, patch);
+        authedFetch(`/api/shifts/${encodeURIComponent(action.shiftId)}`, {
+          method: 'PUT',
+          body: JSON.stringify(patch)
+        }).catch(() => {});
+        const next = shiftsRef.current.map(s => (s.id === action.shiftId ? targetShift : s));
+        shiftsRef.current = next;
+        setShifts(next);
+        break;
+      }
+
+      case 'shift_delete': {
+        if (direction === 'undo') {
+          const restored: Shift = { ...action.shift, ownerId: uid || action.shift.ownerId || '' };
+          await createShiftInFirestore(restored);
+          authedFetch('/api/shifts', {
+            method: 'POST',
+            body: JSON.stringify(restored)
+          }).catch(() => {});
+          const next = deduplicateShifts([...shiftsRef.current.filter(s => s.id !== restored.id), restored]).sort(
+            (a, b) => (a.order ?? 0) - (b.order ?? 0)
+          );
+          shiftsRef.current = next;
+          setShifts(next);
+        } else {
+          await deleteShiftFromFirestore(action.shift.id);
+          authedFetch(`/api/shifts/${encodeURIComponent(action.shift.id)}`, {
+            method: 'DELETE'
+          }).catch(() => {});
+          const next = shiftsRef.current.filter(s => s.id !== action.shift.id);
+          shiftsRef.current = next;
+          setShifts(next);
+          if (activeStampShift === action.shift.code) {
+            setActiveStampShift(null);
+          }
+        }
+        break;
+      }
+    }
+  }, [persistPlanning, authedFetch, activeStampShift]);
+
+  // Undo last action
+  const handleUndo = useCallback(async () => {
+    if (!isAdminOrManager || isUndoRedoBusyRef.current) return;
+    const currentHistory = historyStackRef.current;
+    if (currentHistory.length === 0) return;
+
+    const lastAction = currentHistory[currentHistory.length - 1];
+    isUndoRedoBusyRef.current = true;
+    setIsUndoRedoBusy(true);
+
+    try {
+      await applyHistoryAction(lastAction, 'undo');
+      const nextHistory = currentHistory.slice(0, -1);
+      const nextRedo = [...redoStackRef.current.slice(-49), lastAction];
+      historyStackRef.current = nextHistory;
+      redoStackRef.current = nextRedo;
+      setHistoryStack(nextHistory);
+      setRedoStack(nextRedo);
+
+      showActionToast({
+        kind: 'undo',
+        title: 'Action annulée',
+        description: lastAction.description,
+        canQuickRedo: true
+      });
+    } catch (err) {
+      console.error('Failed to undo last action:', err);
+      showActionToast({
+        kind: 'error',
+        title: 'Échec de l\'annulation',
+        description: `Impossible d'annuler : ${lastAction.description}`
+      });
+    } finally {
+      isUndoRedoBusyRef.current = false;
+      setIsUndoRedoBusy(false);
+    }
+  }, [isAdminOrManager, applyHistoryAction, showActionToast]);
+
+  // Redo last undone action
+  const handleRedo = useCallback(async () => {
+    if (!isAdminOrManager || isUndoRedoBusyRef.current) return;
+    const currentRedo = redoStackRef.current;
+    if (currentRedo.length === 0) return;
+
+    const nextAction = currentRedo[currentRedo.length - 1];
+    isUndoRedoBusyRef.current = true;
+    setIsUndoRedoBusy(true);
+
+    try {
+      await applyHistoryAction(nextAction, 'redo');
+      const nextRedo = currentRedo.slice(0, -1);
+      const nextHistory = [...historyStackRef.current.slice(-49), nextAction];
+      redoStackRef.current = nextRedo;
+      historyStackRef.current = nextHistory;
+      setRedoStack(nextRedo);
+      setHistoryStack(nextHistory);
+
+      showActionToast({
+        kind: 'redo',
+        title: 'Action rétablie',
+        description: nextAction.description,
+        canQuickUndo: true
+      });
+    } catch (err) {
+      console.error('Failed to redo action:', err);
+      showActionToast({
+        kind: 'error',
+        title: 'Échec du rétablissement',
+        description: `Impossible de rétablir : ${nextAction.description}`
+      });
+    } finally {
+      isUndoRedoBusyRef.current = false;
+      setIsUndoRedoBusy(false);
+    }
+  }, [isAdminOrManager, applyHistoryAction, showActionToast]);
+
+  // Global keyboard shortcuts for Undo (Ctrl+Z / Cmd+Z) and Redo (Ctrl+Y / Cmd+Shift+Z)
+  useEffect(() => {
+    if (!currentUser?.uid || currentUserProfile?.status !== 'approved' || !isAdminOrManager) {
+      return;
+    }
+
+    function handleGlobalKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) {
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (historyStackRef.current.length > 0) {
+          e.preventDefault();
+          handleUndo();
+        }
+      } else if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey)) {
+        if (redoStackRef.current.length > 0) {
+          e.preventDefault();
+          handleRedo();
+        }
+      }
+    }
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [currentUser?.uid, currentUserProfile?.status, isAdminOrManager, handleUndo, handleRedo]);
+
+  // Reorder agents & teams with Firestore sync & undo history
   const handleReorderAgents = useCallback(async (newAgents: Agent[]) => {
+    if (currentUserProfile && !isAdminOrManager) {
+      setImportNotification({
+        type: 'error',
+        title: 'Accès restreint (Lecture seule)',
+        details: 'Vous ne disposez pas des droits nécessaires pour réorganiser les agents.'
+      });
+      return;
+    }
+
+    const previousAgents = agentsRef.current.map(a => ({ ...a }));
+
     // 1. Assign deterministic sequential order indices (0, 1, 2, ... N - 1)
     const orderedAgents = newAgents.map((ag, idx) => ({
       ...ag,
       order: idx
     }));
 
-    // 2. Immediately update client-side state
+    // 2. Immediately update client-side state & record undo entry
+    agentsRef.current = orderedAgents;
     setAgents(orderedAgents);
+    pushHistory({
+      type: 'agents_reorder',
+      description: 'Réorganisation des agents / équipes',
+      timestamp: Date.now(),
+      previousAgents,
+      newAgents: orderedAgents
+    });
 
     // 3. Persist batch write to Firestore
     try {
@@ -434,7 +802,7 @@ export default function App() {
     } catch (err) {
       console.warn('Backend agents reorder API error:', err);
     }
-  }, [authedFetch]);
+  }, [authedFetch, currentUserProfile, isAdminOrManager, pushHistory]);
 
   // Reset entire dataset to the imported API data with Firestore persistence
   const handleResetToApiDataset = useCallback(async () => {
@@ -444,9 +812,15 @@ export default function App() {
     try {
       setIsLoading(true);
       const result = await resetAllDataToFirestore();
+      agentsRef.current = result.agents;
       setAgents(result.agents);
-      setShifts(deduplicateShifts(result.shifts));
+      const dedupedShifts = deduplicateShifts(result.shifts);
+      shiftsRef.current = dedupedShifts;
+      setShifts(dedupedShifts);
+      planningRef.current = result.planning;
       setPlanning(result.planning);
+      historyStackRef.current = [];
+      redoStackRef.current = [];
       setHistoryStack([]);
       setRedoStack([]);
       setIsFirestoreConnected(true);
@@ -462,48 +836,88 @@ export default function App() {
   // AGENT CRUD HANDLERS
   // ==========================================
   const handleCreateAgent = useCallback(async (newAgent: Agent) => {
+    if (currentUserProfile && !isAdminOrManager) {
+      throw new Error('Droits insuffisants pour créer un agent.');
+    }
     try {
+      const agentWithOwner: Agent = {
+        ...newAgent,
+        ownerId: newAgent.ownerId || auth.currentUser?.uid || ''
+      };
+
       // 1. Save to Firestore
-      await createAgentInFirestore(newAgent);
+      await createAgentInFirestore(agentWithOwner);
 
       // 2. Also inform Express server
       authedFetch('/api/agents', {
         method: 'POST',
-        body: JSON.stringify(newAgent)
+        body: JSON.stringify(agentWithOwner)
       }).catch(() => {});
 
-      // 3. Update local state
-      setAgents(prev => {
-        const next = [...prev, newAgent];
-        return next;
+      // 3. Update local state & record undo entry
+      const next = [...agentsRef.current, agentWithOwner];
+      agentsRef.current = next;
+      setAgents(next);
+
+      pushHistory({
+        type: 'agent_create',
+        description: `Ajout de l'agent ${agentWithOwner.name}`,
+        timestamp: Date.now(),
+        agent: agentWithOwner
       });
     } catch (err) {
       console.error('Failed to create agent:', err);
       throw err;
     }
-  }, [authedFetch]);
+  }, [authedFetch, currentUserProfile, isAdminOrManager, pushHistory]);
 
   const handleUpdateAgent = useCallback(async (id: string, updates: Partial<Agent>) => {
+    if (currentUserProfile && !isAdminOrManager) {
+      throw new Error('Droits insuffisants pour modifier un agent.');
+    }
     try {
+      const existingAgent = agentsRef.current.find(a => a.id === id);
+      const { id: _ignoredId, ...safeUpdates } = updates;
+
       // 1. Update in Firestore
-      await updateAgentInFirestore(id, updates);
+      await updateAgentInFirestore(id, safeUpdates);
 
       // 2. Update Express server
       authedFetch(`/api/agents/${encodeURIComponent(id)}`, {
         method: 'PUT',
-        body: JSON.stringify(updates)
+        body: JSON.stringify(safeUpdates)
       }).catch(() => {});
 
-      // 3. Update local state
-      setAgents(prev => prev.map(a => a.id === id ? { ...a, ...updates } : a));
+      // 3. Update local state & record undo entry
+      const updatedAgent: Agent | null = existingAgent ? { ...existingAgent, ...safeUpdates } : null;
+      const next = agentsRef.current.map(a => a.id === id ? { ...a, ...safeUpdates } : a);
+      agentsRef.current = next;
+      setAgents(next);
+
+      if (existingAgent && updatedAgent) {
+        pushHistory({
+          type: 'agent_update',
+          description: `Modification de l'agent ${updatedAgent.name}`,
+          timestamp: Date.now(),
+          agentId: id,
+          previousAgent: { ...existingAgent },
+          newAgent: { ...updatedAgent }
+        });
+      }
     } catch (err) {
       console.error('Failed to update agent:', err);
       throw err;
     }
-  }, [authedFetch]);
+  }, [authedFetch, currentUserProfile, isAdminOrManager, pushHistory]);
 
   const handleDeleteAgent = useCallback(async (id: string) => {
+    if (currentUserProfile && !isAdminOrManager) {
+      throw new Error('Droits insuffisants pour supprimer un agent.');
+    }
     try {
+      const deletedAgent = agentsRef.current.find(a => a.id === id);
+      const previousPlanning = { ...planningRef.current };
+
       // 1. Delete from Firestore
       await deleteAgentFromFirestore(id);
 
@@ -513,72 +927,139 @@ export default function App() {
       }).catch(() => {});
 
       // 3. Update local agents state
-      setAgents(prev => prev.filter(a => a.id !== id));
+      const nextAgents = agentsRef.current.filter(a => a.id !== id);
+      agentsRef.current = nextAgents;
+      setAgents(nextAgents);
 
       // 4. Clean up planning entries for this agent
-      setPlanning(prev => {
-        const next = { ...prev };
-        let hasChanges = false;
-        Object.keys(next).forEach(k => {
-          if (k.startsWith(`${id}_`)) {
-            delete next[k];
-            hasChanges = true;
-          }
-        });
-        if (hasChanges) {
-          persistPlanning(next);
+      const nextPlanning = { ...previousPlanning };
+      let hasPlanningChanges = false;
+      Object.keys(nextPlanning).forEach(k => {
+        if (k.startsWith(`${id}_`)) {
+          delete nextPlanning[k];
+          hasPlanningChanges = true;
         }
-        return next;
       });
+
+      if (hasPlanningChanges) {
+        planningRef.current = nextPlanning;
+        setPlanning(nextPlanning);
+        persistPlanning(nextPlanning, true);
+      }
+
+      if (deletedAgent) {
+        pushHistory({
+          type: 'agent_delete',
+          description: `Suppression de l'agent ${deletedAgent.name}`,
+          timestamp: Date.now(),
+          agent: { ...deletedAgent },
+          previousPlanning,
+          newPlanning: nextPlanning
+        });
+        showActionToast({
+          kind: 'action',
+          title: 'Agent supprimé',
+          description: `${deletedAgent.name} a été supprimé.`,
+          canQuickUndo: true
+        });
+      }
     } catch (err) {
       console.error('Failed to delete agent:', err);
       throw err;
     }
-  }, [persistPlanning, authedFetch]);
+  }, [persistPlanning, authedFetch, currentUserProfile, isAdminOrManager, pushHistory, showActionToast]);
 
   // ==========================================
   // SHIFT CRUD HANDLERS
   // ==========================================
   const handleCreateShift = useCallback(async (newShift: Shift) => {
+    if (currentUserProfile && !isAdminOrManager) {
+      throw new Error('Droits insuffisants pour créer un shift.');
+    }
     try {
+      const shiftWithOwner: Shift = {
+        ...newShift,
+        ownerId: newShift.ownerId || auth.currentUser?.uid || ''
+      };
+
       // 1. Save to Firestore
-      await createShiftInFirestore(newShift);
+      await createShiftInFirestore(shiftWithOwner);
 
       // 2. Save to Express server
       authedFetch('/api/shifts', {
         method: 'POST',
-        body: JSON.stringify(newShift)
+        body: JSON.stringify(shiftWithOwner)
       }).catch(() => {});
 
-      // 3. Update local state ensuring uniqueness
-      setShifts(prev => deduplicateShifts([...prev.filter(s => s.id !== newShift.id), newShift]));
+      // 3. Update local state ensuring uniqueness & record undo entry
+      const next = deduplicateShifts([...shiftsRef.current.filter(s => s.id !== shiftWithOwner.id), shiftWithOwner]);
+      shiftsRef.current = next;
+      setShifts(next);
+
+      pushHistory({
+        type: 'shift_create',
+        description: `Création du shift ${shiftWithOwner.code}`,
+        timestamp: Date.now(),
+        shift: shiftWithOwner
+      });
     } catch (err) {
       console.error('Failed to create shift:', err);
       throw err;
     }
-  }, [authedFetch]);
+  }, [authedFetch, currentUserProfile, isAdminOrManager, pushHistory]);
 
   const handleUpdateShift = useCallback(async (id: string, updates: Partial<Shift>) => {
+    if (currentUserProfile && !isAdminOrManager) {
+      throw new Error('Droits insuffisants pour modifier un shift.');
+    }
     try {
+      const existingShift = shiftsRef.current.find(s => s.id === id);
+      const { id: _ignoredId, ...safeUpdates } = updates;
+
       // 1. Update in Firestore
-      await updateShiftInFirestore(id, updates);
+      await updateShiftInFirestore(id, safeUpdates);
 
       // 2. Update Express server
       authedFetch(`/api/shifts/${encodeURIComponent(id)}`, {
         method: 'PUT',
-        body: JSON.stringify(updates)
+        body: JSON.stringify(safeUpdates)
       }).catch(() => {});
 
-      // 3. Update local state
-      setShifts(prev => prev.map(s => s.id === id ? { ...s, ...updates } : s));
+      // 3. Update local state & record undo entry
+      const updatedShift: Shift | null = existingShift ? { ...existingShift, ...safeUpdates } : null;
+      const next = shiftsRef.current.map(s => s.id === id ? { ...s, ...safeUpdates } : s);
+      shiftsRef.current = next;
+      setShifts(next);
+
+      if (existingShift && updatedShift) {
+        const isVisibilityToggle =
+          Object.keys(safeUpdates).length === 1 && 'hidden' in safeUpdates;
+        const desc = isVisibilityToggle
+          ? `${safeUpdates.hidden ? 'Masquage' : 'Affichage'} du shift ${updatedShift.code}`
+          : `Modification du shift ${updatedShift.code}`;
+
+        pushHistory({
+          type: 'shift_update',
+          description: desc,
+          timestamp: Date.now(),
+          shiftId: id,
+          previousShift: { ...existingShift },
+          newShift: { ...updatedShift }
+        });
+      }
     } catch (err) {
       console.error('Failed to update shift:', err);
       throw err;
     }
-  }, [authedFetch]);
+  }, [authedFetch, currentUserProfile, isAdminOrManager, pushHistory]);
 
   const handleDeleteShift = useCallback(async (id: string) => {
+    if (currentUserProfile && !isAdminOrManager) {
+      throw new Error('Droits insuffisants pour supprimer un shift.');
+    }
     try {
+      const deletedShift = shiftsRef.current.find(s => s.id === id);
+
       // 1. Delete from Firestore
       await deleteShiftFromFirestore(id);
 
@@ -587,13 +1068,30 @@ export default function App() {
         method: 'DELETE'
       }).catch(() => {});
 
-      // 3. Update local state
-      setShifts(prev => prev.filter(s => s.id !== id));
+      // 3. Update local state & record undo entry
+      const next = shiftsRef.current.filter(s => s.id !== id);
+      shiftsRef.current = next;
+      setShifts(next);
+
+      if (deletedShift) {
+        pushHistory({
+          type: 'shift_delete',
+          description: `Suppression du shift ${deletedShift.code}`,
+          timestamp: Date.now(),
+          shift: { ...deletedShift }
+        });
+        showActionToast({
+          kind: 'action',
+          title: 'Shift supprimé',
+          description: `Le shift ${deletedShift.code} a été supprimé.`,
+          canQuickUndo: true
+        });
+      }
     } catch (err) {
       console.error('Failed to delete shift:', err);
       throw err;
     }
-  }, [authedFetch]);
+  }, [authedFetch, currentUserProfile, isAdminOrManager, pushHistory, showActionToast]);
 
   // Apply shift code to all currently selected cells
   const handleApplyShiftToSelection = useCallback((code: string) => {
@@ -895,8 +1393,14 @@ export default function App() {
         onJumpToday={handleJumpToday}
         onPrevRange={handlePrevRange}
         onNextRange={handleNextRange}
-        canUndo={historyStack.length > 0}
-        canRedo={redoStack.length > 0}
+        canUndo={isAdminOrManager && historyStack.length > 0 && !isUndoRedoBusy}
+        canRedo={isAdminOrManager && redoStack.length > 0 && !isUndoRedoBusy}
+        undoCount={historyStack.length}
+        redoCount={redoStack.length}
+        lastUndoDescription={historyStack[historyStack.length - 1]?.description}
+        lastRedoDescription={redoStack[redoStack.length - 1]?.description}
+        historyStack={historyStack}
+        isUndoRedoBusy={isUndoRedoBusy}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onAutoGeneratePattern={handleAutoGeneratePattern}
@@ -964,6 +1468,22 @@ export default function App() {
                   ))}
                 </div>
               )}
+              {importNotification.type === 'success' && isAdminOrManager && historyStack.length > 0 && (
+                <div className="mt-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImportNotification(null);
+                      handleUndo();
+                    }}
+                    disabled={isUndoRedoBusy}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-blue-600 text-slate-200 hover:text-white border border-slate-700 hover:border-blue-500 text-[11px] font-semibold transition-colors disabled:opacity-50"
+                  >
+                    <Undo2 className="w-3.5 h-3.5" />
+                    <span>Annuler cette action</span>
+                  </button>
+                </div>
+              )}
             </div>
             <button
               onClick={() => setImportNotification(null)}
@@ -972,6 +1492,77 @@ export default function App() {
               <X className="w-4 h-4" />
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Undo / Redo Action Feedback Toast */}
+      {actionToast && (
+        <div
+          id="undo-redo-action-toast"
+          role="status"
+          aria-live="polite"
+          className={`
+            fixed bottom-16 right-6 z-50 max-w-sm px-3.5 py-2.5 rounded-xl shadow-2xl border backdrop-blur-md flex items-center gap-3 transition-all animate-in fade-in slide-in-from-bottom-2
+            ${actionToast.kind === 'error'
+              ? 'bg-slate-900/95 border-rose-500/60 text-rose-100'
+              : actionToast.kind === 'undo'
+                ? 'bg-slate-900/95 border-amber-500/50 text-slate-100'
+                : 'bg-slate-900/95 border-blue-500/50 text-slate-100'}
+          `}
+        >
+          <div className={`p-1.5 rounded-lg flex-shrink-0 ${
+            actionToast.kind === 'error'
+              ? 'bg-rose-500/15 text-rose-400'
+              : actionToast.kind === 'undo'
+                ? 'bg-amber-500/15 text-amber-400'
+                : actionToast.kind === 'redo'
+                  ? 'bg-blue-500/15 text-blue-400'
+                  : 'bg-emerald-500/15 text-emerald-400'
+          }`}>
+            {actionToast.kind === 'error' ? (
+              <AlertTriangle className="w-4 h-4" />
+            ) : actionToast.kind === 'redo' ? (
+              <Redo2 className="w-4 h-4" />
+            ) : (
+              <Undo2 className="w-4 h-4" />
+            )}
+          </div>
+          <div className="flex-1 min-w-0 text-xs">
+            <div className="font-bold text-white leading-tight">{actionToast.title}</div>
+            <div className="text-[11px] text-slate-300 truncate mt-0.5" title={actionToast.description}>
+              {actionToast.description}
+            </div>
+          </div>
+          {actionToast.canQuickUndo && isAdminOrManager && historyStack.length > 0 && (
+            <button
+              type="button"
+              id="toast-quick-undo-btn"
+              onClick={handleUndo}
+              disabled={isUndoRedoBusy}
+              className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold transition-colors flex-shrink-0 disabled:opacity-50"
+            >
+              Annuler
+            </button>
+          )}
+          {actionToast.canQuickRedo && isAdminOrManager && redoStack.length > 0 && (
+            <button
+              type="button"
+              id="toast-quick-redo-btn"
+              onClick={handleRedo}
+              disabled={isUndoRedoBusy}
+              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-300 hover:text-white border border-slate-700 text-[11px] font-semibold transition-colors flex-shrink-0 disabled:opacity-50"
+            >
+              Rétablir
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setActionToast(null)}
+            className="p-1 text-slate-400 hover:text-white rounded-md hover:bg-slate-800 transition-colors flex-shrink-0"
+            aria-label="Fermer la notification"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -986,6 +1577,9 @@ export default function App() {
           planning={planning}
           onUpdatePlanning={handleUpdatePlanning}
           onReorderAgents={handleReorderAgents}
+          canUndo={isAdminOrManager && historyStack.length > 0 && !isUndoRedoBusy}
+          lastUndoDescription={historyStack[historyStack.length - 1]?.description}
+          onUndo={handleUndo}
           activeStampShift={activeStampShift}
           onSelectStampShift={setActiveStampShift}
           selectionRange={selectionRange}

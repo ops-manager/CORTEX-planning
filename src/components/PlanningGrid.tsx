@@ -34,6 +34,9 @@ interface PlanningGridProps {
   planning: Record<string, string>;
   onUpdatePlanning: (updates: Record<string, string>, actionDescription: string) => void;
   onReorderAgents: (newAgents: Agent[]) => void;
+  canUndo?: boolean;
+  lastUndoDescription?: string;
+  onUndo?: () => void;
   activeStampShift: string | null;
   onSelectStampShift?: (code: string | null) => void;
   onCellContextMenu?: (e: React.MouseEvent, rowIndex: number, colIndex: number) => void;
@@ -53,6 +56,9 @@ export const PlanningGrid: React.FC<PlanningGridProps> = ({
   planning,
   onUpdatePlanning,
   onReorderAgents,
+  canUndo = false,
+  lastUndoDescription,
+  onUndo,
   activeStampShift,
   onSelectStampShift,
   onCellContextMenu,
@@ -1363,6 +1369,12 @@ export const PlanningGrid: React.FC<PlanningGridProps> = ({
             executeClear();
             setContextMenuState(null);
           }}
+          canUndo={canUndo}
+          lastUndoDescription={lastUndoDescription}
+          onUndo={onUndo ? () => {
+            onUndo();
+            setContextMenuState(null);
+          } : undefined}
           onFillWeek={() => {
             executeFillWeek(contextMenuState.rowIndex, contextMenuState.colIndex);
             setContextMenuState(null);

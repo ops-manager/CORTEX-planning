@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Shift } from '../types';
 import { getShiftStyle } from '../utils/shiftUtils';
-import { Copy, Clipboard, Trash2, Calendar, Coffee, Plane, RefreshCw, X, Code2, ArrowLeftRight } from 'lucide-react';
+import { Copy, Clipboard, Trash2, Calendar, Coffee, Plane, RefreshCw, X, Code2, ArrowLeftRight, Undo2 } from 'lucide-react';
 
 interface ContextMenuProps {
   x: number;
@@ -11,6 +11,9 @@ interface ContextMenuProps {
   onCopy: () => void;
   onPaste: () => void;
   onClear: () => void;
+  canUndo?: boolean;
+  lastUndoDescription?: string;
+  onUndo?: () => void;
   onFillWeek: () => void;
   onExtractDateShifts?: () => void;
   onRequestSwap?: () => void;
@@ -25,6 +28,9 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onCopy,
   onPaste,
   onClear,
+  canUndo = false,
+  lastUndoDescription,
+  onUndo,
   onFillWeek,
   onExtractDateShifts,
   onRequestSwap,
@@ -112,6 +118,25 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
 
       {/* Standard Operations */}
       <div className="space-y-0.5 border-t border-slate-800/80 pt-1">
+        {onUndo && (
+          <button
+            id="context-undo-btn"
+            disabled={!canUndo}
+            title={lastUndoDescription ? `Annuler : ${lastUndoDescription}` : 'Aucune action à annuler'}
+            onClick={() => {
+              onUndo();
+              onClose();
+            }}
+            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-amber-200 hover:text-white disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Undo2 className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+              <span className="truncate">Annuler</span>
+            </div>
+            <kbd className="font-mono-code text-[10px] text-slate-400 flex-shrink-0">Ctrl+Z</kbd>
+          </button>
+        )}
+
         <button
           id="context-copy-btn"
           onClick={() => {

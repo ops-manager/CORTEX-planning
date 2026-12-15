@@ -346,7 +346,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
       {/* Footer */}
       <footer className="w-full max-w-7xl mx-auto px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500 z-10 border-t border-slate-900">
-        <p>© 2026 Richard Digonal. Tous droits réservés.</p>
+        <p>© 2026 Richard D. Tous droits réservés.</p>
         <div className="flex items-center gap-4">
           <span className="flex items-center gap-1">
             <Lock className="w-3 h-3 text-emerald-400" />

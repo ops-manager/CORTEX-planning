@@ -23,6 +23,7 @@ import { ShiftSwapManagerModal } from './components/ShiftSwapManagerModal';
 import { ShiftSwapAdvisorToasts } from './components/ShiftSwapAdvisorToasts';
 import { ShiftSwapHistoryModal } from './components/ShiftSwapHistoryModal';
 import { CycleGenerationModal } from './components/CycleGenerationModal';
+import { GoogleCalendarImportModal } from './components/GoogleCalendarImportModal';
 import { PendingApprovalView } from './components/PendingApprovalView';
 import { LoginPage } from './components/LoginPage';
 import { CheckCircle2, AlertTriangle, X, Undo2, Redo2 } from 'lucide-react';
@@ -220,6 +221,7 @@ export default function App() {
   const [swapModalTargetAgent, setSwapModalTargetAgent] = useState<Agent | null>(null);
   const [swapModalSelectedDates, setSwapModalSelectedDates] = useState<string[]>([]);
   const [isCycleModalOpen, setIsCycleModalOpen] = useState<boolean>(false);
+  const [isGoogleCalendarModalOpen, setIsGoogleCalendarModalOpen] = useState<boolean>(false);
 
   // 4. Undo / Redo History Stack & Action Toast
   const [historyStack, setHistoryStack] = useState<HistoryAction[]>([]);
@@ -1420,6 +1422,7 @@ export default function App() {
         onOpenSwapRequestModal={() => handleOpenSwapModal()}
         onOpenSwapManagerModal={() => setIsSwapManagerModalOpen(true)}
         onOpenSwapHistoryModal={() => setIsSwapHistoryModalOpen(true)}
+        onOpenGoogleCalendarModal={() => setIsGoogleCalendarModalOpen(true)}
         pendingManagerSwapsCount={pendingManagerRequests.length}
         currentUser={currentUserProfile || currentUser}
         onLogout={handleLogout}
@@ -1709,6 +1712,26 @@ export default function App() {
           planning={planning}
           visibleDateStrings={dateStrings}
           onApplyCycle={handleApplyCycle}
+        />
+      )}
+
+      {/* 11. GOOGLE CALENDAR PERSONAL PLANNING IMPORT MODAL */}
+      {isGoogleCalendarModalOpen && (
+        <GoogleCalendarImportModal
+          isOpen={isGoogleCalendarModalOpen}
+          onClose={() => setIsGoogleCalendarModalOpen(false)}
+          currentUser={currentUserProfile || currentUser}
+          agents={agents}
+          shifts={shifts}
+          planning={planning}
+          visibleDateStrings={dateStrings}
+          onImportComplete={({ calendarName, created, updated, skipped, failed }) => {
+            showActionToast({
+              kind: failed > 0 ? 'error' : 'action',
+              title: failed > 0 ? 'Import Google Calendar partiel' : 'Google Calendar synchronisé',
+              description: `${calendarName} : ${created} créé(s), ${updated} mis à jour, ${skipped} déjà à jour${failed > 0 ? `, ${failed} erreur(s)` : ''}.`
+            });
+          }}
         />
       )}
     </div>

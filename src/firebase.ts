@@ -21,6 +21,7 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   signOut,
+  onAuthStateChanged,
   User
 } from 'firebase/auth';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -111,10 +112,66 @@ try {
 }
 export const db = firestoreInstance;
 
+// Google Calendar OAuth Scopes (matching configured AI Studio OAuth scopes)
+export const SCOPES: string[] = [
+  'https://www.googleapis.com/auth/calendar',
+  'https://www.googleapis.com/auth/calendar.acls',
+  'https://www.googleapis.com/auth/calendar.acls.readonly',
+  'https://www.googleapis.com/auth/calendar.app.created',
+  'https://www.googleapis.com/auth/calendar.calendarlist',
+  'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+  'https://www.googleapis.com/auth/calendar.calendars',
+  'https://www.googleapis.com/auth/calendar.calendars.readonly',
+  'https://www.googleapis.com/auth/calendar.events',
+  'https://www.googleapis.com/auth/calendar.events.freebusy',
+  'https://www.googleapis.com/auth/calendar.events.owned',
+  'https://www.googleapis.com/auth/calendar.events.owned.readonly',
+  'https://www.googleapis.com/auth/calendar.events.public.readonly',
+  'https://www.googleapis.com/auth/calendar.events.readonly',
+  'https://www.googleapis.com/auth/calendar.freebusy',
+  'https://www.googleapis.com/auth/calendar.readonly',
+  'https://www.googleapis.com/auth/calendar.settings.readonly'
+];
+
+export const GOOGLE_CALENDAR_SCOPES = SCOPES;
+
 // Initialize Firebase Authentication
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+SCOPES.forEach((scope) => googleProvider.addScope(scope));
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Strict in-memory cache for Google OAuth access token (never stored in localStorage/sessionStorage)
+let cachedGoogleAccessToken: string | null = null;
+let cachedGoogleTokenExpiresAt: number = 0;
+
+onAuthStateChanged(auth, (user) => {
+  if (!user) {
+    cachedGoogleAccessToken = null;
+    cachedGoogleTokenExpiresAt = 0;
+  }
+});
+
+/**
+ * Retrieve cached Google Calendar OAuth access token from memory (null if missing or expired)
+ */
+export function getGoogleCalendarAccessToken(): string | null {
+  if (!cachedGoogleAccessToken) return null;
+  if (cachedGoogleTokenExpiresAt > 0 && Date.now() >= cachedGoogleTokenExpiresAt) {
+    cachedGoogleAccessToken = null;
+    cachedGoogleTokenExpiresAt = 0;
+    return null;
+  }
+  return cachedGoogleAccessToken;
+}
+
+/**
+ * Explicitly clear cached Google OAuth access token from memory (e.g., on 401/403)
+ */
+export function clearGoogleCalendarAccessToken(): void {
+  cachedGoogleAccessToken = null;
+  cachedGoogleTokenExpiresAt = 0;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -217,16 +274,63 @@ export async function getCurrentUserIdToken(): Promise<string | null> {
 }
 
 /**
- * Sign in with Google Popup
+ * Sign in with Google Popup (also captures Google Calendar OAuth access token in memory)
  */
 export async function signInWithGoogle(): Promise<User> {
   try {
     const result = await signInWithPopup(auth, googleProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (credential?.accessToken) {
+      cachedGoogleAccessToken = credential.accessToken;
+      // Google OAuth access tokens typically live 1 hour; cache defensively for 50 minutes
+      cachedGoogleTokenExpiresAt = Date.now() + 50 * 60 * 1000;
+    }
     return result.user;
   } catch (error) {
     console.error('Google Sign-In Error:', error);
     throw error;
   }
+}
+
+/**
+ * Request or refresh Google Calendar OAuth authorization via Google Popup
+ */
+export async function authorizeGoogleCalendar(options?: {
+  forceConsent?: boolean;
+  switchAccount?: boolean;
+}): Promise<{ user: User; accessToken: string }> {
+  const calendarProvider = new GoogleAuthProvider();
+  SCOPES.forEach((scope) => calendarProvider.addScope(scope));
+
+  const customParams: Record<string, string> = {};
+  if (options?.switchAccount) {
+    customParams.prompt = 'select_account consent';
+  } else if (options?.forceConsent) {
+    customParams.prompt = 'consent';
+    if (auth.currentUser?.email) {
+      customParams.login_hint = auth.currentUser.email;
+    }
+  } else {
+    customParams.prompt = 'select_account';
+    if (auth.currentUser?.email) {
+      customParams.login_hint = auth.currentUser.email;
+    }
+  }
+  calendarProvider.setCustomParameters(customParams);
+
+  const result = await signInWithPopup(auth, calendarProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (!credential?.accessToken) {
+    throw new Error('Impossible de récupérer le jeton d’accès Google Calendar.');
+  }
+
+  cachedGoogleAccessToken = credential.accessToken;
+  cachedGoogleTokenExpiresAt = Date.now() + 50 * 60 * 1000;
+
+  return {
+    user: result.user,
+    accessToken: credential.accessToken
+  };
 }
 
 /**
@@ -256,10 +360,11 @@ export async function registerWithEmail(email: string, pass: string): Promise<Us
 }
 
 /**
- * Logout current user
+ * Logout current user and clear in-memory OAuth access token
  */
 export async function logoutUser(): Promise<void> {
   try {
+    clearGoogleCalendarAccessToken();
     await signOut(auth);
   } catch (error) {
     console.error('Sign Out Error:', error);

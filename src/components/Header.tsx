@@ -20,7 +20,8 @@ import {
   ShieldCheck,
   User as UserIcon,
   ArrowLeftRight,
-  History
+  History,
+  CalendarPlus
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -54,6 +55,7 @@ interface HeaderProps {
   onOpenSwapRequestModal?: () => void;
   onOpenSwapManagerModal?: () => void;
   onOpenSwapHistoryModal?: () => void;
+  onOpenGoogleCalendarModal?: () => void;
   pendingRequestsCount?: number;
   pendingManagerSwapsCount?: number;
   currentUser?: {
@@ -104,6 +106,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSwapRequestModal,
   onOpenSwapManagerModal,
   onOpenSwapHistoryModal,
+  onOpenGoogleCalendarModal,
   pendingRequestsCount = 0,
   pendingManagerSwapsCount = 0,
   currentUser,
@@ -447,6 +450,19 @@ export const Header: React.FC<HeaderProps> = ({
             <span className="text-[10px] px-1.5 py-0.2 bg-blue-500/20 text-blue-300 rounded-full font-mono-code">
               {totalAgentsCount}
             </span>
+          </button>
+        )}
+
+        {/* Google Calendar Personal Planning Import (For all connected roles) */}
+        {onOpenGoogleCalendarModal && (
+          <button
+            id="header-google-calendar-btn"
+            onClick={onOpenGoogleCalendarModal}
+            title="Importer mon planning personnel dans Google Calendar"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-emerald-600/25 to-teal-600/25 hover:from-emerald-600/45 hover:to-teal-600/45 border border-emerald-500/50 text-emerald-200 hover:text-white rounded-lg text-xs font-semibold shadow-sm transition-all active:scale-95"
+          >
+            <CalendarPlus className="w-3.5 h-3.5 text-emerald-400" />
+            <span className="hidden sm:inline">Google Calendar</span>
           </button>
         )}
 
